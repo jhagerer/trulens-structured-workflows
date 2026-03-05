@@ -1,0 +1,45 @@
+{
+    "[python]": {
+        "editor.formatOnSave": true,
+        "editor.codeActionsOnSave": {
+          "source.fixAll": "explicit"
+        },
+        "editor.defaultFormatter": "charliermarsh.ruff",
+        "editor.quickSuggestions": {
+            "comments": "on",
+            "strings": "on",
+            "other": "on"
+        },
+    },
+    // "window.zoomLevel": 0.2,
+    "diffEditor.ignoreTrimWhitespace": false,
+    // "editor.fontSize": 12,
+    "files.autoSaveDelay": 10000,
+    "files.autoSave": "afterDelay",
+    "files.trimTrailingWhitespace": true,
+    "files.trimFinalNewlines": true,
+    "ruff.fixAll": true,
+    "mypy-type-checker.args": [
+        "--config-file=pyproject.toml"
+    ],
+    "python.analysis.extraPaths": [
+        "./pipeline_helpers"
+    ],
+    "[jsonc]": {
+        "editor.defaultFormatter": "vscode.json-language-features"
+    },
+    "python.testing.pytestArgs": [
+        "--rootdir",
+        "${workspaceFolder}/rest_api",
+        "-s",
+        "-n",
+        "auto"
+    ],
+    "python.testing.unittestEnabled": false,
+    "python.testing.pytestEnabled": true,
+
+    "ruff.lint.select": [
+        "D"   // pydocstyle (Docstrings)
+    ],
+    "python-envs.pythonProjects": [],
+}

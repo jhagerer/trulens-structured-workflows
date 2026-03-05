@@ -1,0 +1,11 @@
+default_connection_name = "trulens"
+
+[connections.trulens]
+authenticator = "SNOWFLAKE_JWT"
+account = ""
+user = ""
+role = ""
+warehouse = ""
+database = ""
+schema = "TRULENS"
+private_key_file = ""
