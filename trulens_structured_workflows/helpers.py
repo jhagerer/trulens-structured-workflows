@@ -1,10 +1,13 @@
 """Prompt engineering experiment tracking using Snowflake ML APIs."""
 
+from PIL.ExifTags import Base
+
 import hashlib
 import os
 import time
 import types
 import pandas as pd
+import polars as pl
 import toml
 
 from abc import ABC
@@ -49,8 +52,7 @@ class ExperimentDefinition(BaseModel, ABC, Generic[InputType, OutputType]):
     If `prompt_template_str` is defined, this will run the prompt.
     """
 
-    class Config:
-        arbitrary_types_allowed = True
+    model_config = {"arbitrary_types_allowed": True}
 
     dataset_name: str
     prompt_template_str: str | None = ""
@@ -60,7 +62,7 @@ class ExperimentDefinition(BaseModel, ABC, Generic[InputType, OutputType]):
     llm_model: str = "claude-4-sonnet"
     temperature: float = 0.0
     max_tokens: int = 20_000
-    dataset: list[tuple[InputType, OutputType | None]]
+    dataset: list[tuple[InputType, OutputType | None]] = []
     output_dataset: list[OutputType] = []
     dataset_version: str
     run_id: str = Field(
@@ -114,14 +116,14 @@ class ExperimentRun:
 
     def __init__(
         self,
-        tru_connector: DBConnector,
-        exp_def: ExperimentDefinition,
+        conn: DBConnector,
+        exp: ExperimentDefinition,
     ):
         self.results: list[BaseModel] = []
-        self.exp_def: ExperimentDefinition = exp_def
+        self.exp_def: ExperimentDefinition = exp
 
         # Initialize TruLens evaluation
-        self.tru_connector: DBConnector = tru_connector
+        self.tru_connector: DBConnector = conn
 
         self.eval_metrics: list[Metric] = []
         prov = Provider()
@@ -142,28 +144,39 @@ class ExperimentRun:
             )
             self.eval_metrics.append(metric)
 
-        if isinstance(tru_connector, SnowflakeConnector):
+        if isinstance(conn, SnowflakeConnector):
             self.tru_app = TruApp(
                 app=self,
-                app_name=exp_def.dataset_name + "_truapp",
-                app_version=exp_def.dataset_version,
+                app_name=exp.dataset_name + "_truapp",
+                app_version=exp.dataset_version,
                 connector=self.tru_connector,
                 main_method=self._evaluate_sample,
+                metadata=dict(
+                    model_version=exp.model_version,
+                    dataset_version=exp.dataset_version,
+                    dataset_name=exp.dataset_name,
+                    username=os.getlogin(),
+                ),
             )
         else:
             self.tru_app = TruApp(
                 app=self,
-                app_name=f"{exp_def.dataset_name}",
-                app_version=f"{exp_def.run_id}",
+                app_name=f"{exp.dataset_name}",
+                app_version=f"{exp.run_id}",
                 connector=self.tru_connector,
                 main_method=self._evaluate_sample,
                 metadata=dict(
-                    model_version=exp_def.model_version,
-                    dataset_version=exp_def.dataset_version,
-                    dataset_name=exp_def.dataset_name,
+                    model_version=exp.model_version,
+                    dataset_version=exp.dataset_version,
+                    dataset_name=exp.dataset_name,
                     username=os.getlogin(),
                 ),
             )
+            if self.exp_def.dataset:
+                self._save_dataset()
+            else:
+                dataset = self._load_dataset()
+                object.__setattr__(self.exp_def, "dataset", dataset)
 
     def start(self) -> None:
         """Starts the TruLens evaluation run and collects all metrics eventually."""
@@ -261,6 +274,73 @@ class ExperimentRun:
         input_data: BaseModel = InputModel.model_validate_json(input)
         result: BaseModel = self.exp_def.apply(input_data)
         return result.model_dump_json(indent=2)
+
+    def _save_dataset(self) -> None:
+        """Save ExperimentDefinition.dataset to TruLens ground truth tables."""
+        if not self.exp_def.dataset:
+            return
+
+        dataset_key = (
+            f"{self.exp_def.dataset_name}_{self.exp_def.dataset_version}"
+        )
+        print(f"Saving dataset {dataset_key}...")
+        rows: list[dict[str, Any]] = []
+        for inp, gt in self.exp_def.dataset:
+            try:
+                query_id = str(inp.id)
+            except AttributeError:
+                inp_buf: bytes = inp.model_dump_json().encode()
+                query_id: str = hashlib.md5(string=inp_str).hexdigest()[:12]
+
+            rows.append(
+                {
+                    "query": inp.model_dump_json(),
+                    "query_id": query_id,
+                    "expected_response": gt.model_dump_json() if gt else "",
+                }
+            )
+
+        df: pl.DataFrame = pl.from_dicts(rows)
+        self.tru_app.session.add_ground_truth_to_dataset(
+            dataset_name=dataset_key,
+            ground_truth_df=df.to_pandas(),
+            dataset_metadata={
+                "dataset_name": self.exp_def.dataset_name,
+                "dataset_version": self.exp_def.dataset_version,
+                "input_model": self.exp_def.input_model.__name__,
+                "response_model": self.exp_def.response_model.__name__,
+            },
+        )
+
+    def _load_dataset(self) -> list[tuple[BaseModel, BaseModel | None]]:
+        """Load dataset from TruLens ground truth tables by dataset_name and dataset_version."""
+        dataset_key = (
+            f"{self.exp_def.dataset_name}_{self.exp_def.dataset_version}"
+        )
+        print(f"Loading dataset {dataset_key}...")
+        pandas_df: pd.DataFrame = self.tru_app.session.get_ground_truth(
+            dataset_name=dataset_key
+        )
+        df: pl.DataFrame = pl.from_pandas(pandas_df)
+
+        if len(df) == 0:
+            raise ValueError(
+                f"No dataset found for '{dataset_key}'. "
+                f"Provide data in ExperimentDefinition.dataset or save it first."
+            )
+
+        InputModel = self.exp_def.input_model
+        OutputModel = self.exp_def.response_model
+        dataset: list[tuple[BaseModel, BaseModel | None]] = []
+
+        for row in df.iter_rows(named=True):
+            inp: BaseModel = InputModel.model_validate_json(row["query"])
+            gt: BaseModel | None = None
+            if resp := row.get("expected_response"):
+                gt: BaseModel = OutputModel.model_validate_json(resp)
+            dataset.append((inp, gt))
+
+        return dataset
 
 
 def get_snowflake_engine() -> Engine:
