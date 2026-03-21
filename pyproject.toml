@@ -8,6 +8,7 @@ readme = "README.md"
 dependencies = [
     "numba>=0.63.1",
     "polars>=1.38.1",
+    "pydantic-evals>=1.69.0",
     "scikit-learn>=1.7.2",
     "snowflake-ml-python>=1.26.0",
     "snowflake-snowpark-python>=1.45.0",
